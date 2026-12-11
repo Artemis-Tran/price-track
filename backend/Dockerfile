@@ -1,39 +1,27 @@
-# Build Stage
-FROM golang:1.24-alpine AS builder
+# syntax=docker/dockerfile:1
 
-# Set working directory
-WORKDIR /app
+# Build on the host's native platform and cross-compile for the target, so
+# arm64 images build quickly on amd64 machines (no emulation).
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
+ARG TARGETOS
+ARG TARGETARCH
+# Optional module mirror (empty = Go's default proxy).
+ARG GOPROXY
+WORKDIR /src
 
-# Install git (required for fetching dependencies sometimes)
-RUN apk add --no-cache git
-
-# Copy go mod and sum files
 COPY go.mod go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod go mod download
 
-# Download all dependencies
-RUN go mod download
-
-# Copy the source code
 COPY . .
+RUN --mount=type=cache,target=/go/pkg/mod \
+    --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH \
+    go build -trimpath -ldflags="-s -w" -o /out/deals ./cmd/deals
 
-# Build the application
-# -o main: name the output binary "main"
-RUN CGO_ENABLED=0 GOOS=linux go build -o main .
-
-# Run Stage
-# Use a minimal Alpine image for the API (no browsers needed)
-FROM alpine:latest
-
-WORKDIR /root/
-
-# Install CA certificates for HTTPS requests
-RUN apk --no-cache add ca-certificates
-
-# Copy the binary from the builder stage
-COPY --from=builder /app/main .
-
-# Expose the API port
+# Distroless: CA certificates and tzdata, no shell, runs as uid 65532.
+FROM gcr.io/distroless/static-debian12:nonroot
+COPY --from=build /out/deals /deals
+USER nonroot:nonroot
 EXPOSE 8081
-
-# Command to run the executable
-CMD ["./main"]
+ENTRYPOINT ["/deals"]
+CMD ["serve"]

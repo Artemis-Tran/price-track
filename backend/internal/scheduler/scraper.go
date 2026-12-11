@@ -18,6 +18,10 @@ import (
 // It uses HTTP requests first (fast), and falls back to Playwright (headless browser)
 // for JavaScript-heavy sites.
 type Scraper struct {
+	// Browser enables the headless-browser fallback. It is off by default:
+	// the browser needs a much larger image and far more memory.
+	Browser bool
+
 	pw      *playwright.Playwright
 	browser playwright.Browser
 	mu      sync.Mutex
@@ -86,6 +90,10 @@ func (s *Scraper) ScrapePrice(url, cssSelector, xpathSelector string) (string, e
 	price, err := s.scrapePriceHTTP(url, cssSelector, xpathSelector)
 	if err == nil {
 		return price, nil
+	}
+
+	if !s.Browser {
+		return "", err
 	}
 
 	// If HTTP failed (timeout, 403, 429, or selector not found), try Playwright.

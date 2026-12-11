@@ -1,0 +1,5 @@
+# Local development only (auto-loaded by `docker compose`).
+services:
+  api:
+    ports:
+      - "127.0.0.1:8081:8081"
