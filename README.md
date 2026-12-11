@@ -12,54 +12,38 @@ PriceTrack is a browser extension that allows you to track the prices of items o
 
 ## Architecture
 
-The project is a monorepo consisting of two main parts:
+- **`frontend/`**: Chrome extension (TypeScript, esbuild): element picker, popup dashboard.
+- **`backend/`**: one Go binary, `deals`, with subcommands:
+  - `serve`: applies migrations (`backend/internal/db/migrations`), then serves the API
+  - `worker`: re-checks prices every `WORKER_INTERVAL`
+  - `migrate`, `healthcheck`
+- **Postgres 17**, run by `compose.yaml` on an internal-only network.
 
-- **`frontend`**: A Chrome browser extension built with TypeScript and bundled with esbuild. It handles the user interface, element picking, and communication with the backend.
-- **`backend`**: A Go application that provides a REST API for managing tracked items, users, and notifications. It uses a PostgreSQL database for storage and `goquery` for web scraping. A scheduler runs in the background to periodically check for price updates.
+See [`docs/PLAN.md`](docs/PLAN.md) for the roadmap and decisions.
 
-## Getting Started
+## Local development
 
-### Prerequisites
+Prerequisites: Docker with Compose v2, Go 1.26, Node.js 22.
 
-- [Node.js](https://nodejs.org/) (v18 or higher)
-- [Go](https://go.dev/) (v1.21 or higher)
-- [PostgreSQL](https://www.postgresql.org/)
+```bash
+cp .env.example .env        # then fill in POSTGRES_PASSWORD (openssl rand -hex 24)
+make up                     # build and start postgres + api + worker
+curl http://127.0.0.1:8081/healthz
+make test                   # Go tests (with a throwaway Postgres) + extension tests
+make help                   # all targets
+```
 
-### Installation
+The image is multi-arch (amd64/arm64) and runs as a non-root user from a
+distroless base. Live-site scraper tests are opt-in: `LIVE_TESTS=1 go test ./internal/scheduler/...`.
 
-1.  **Clone the repository:**
+### Extension
 
-    ```bash
-    git clone https://github.com/your-username/price-track.git
-    cd price-track
-    ```
+```bash
+cd frontend && npm install
+npm run dev                 # watches; API defaults to http://localhost:8081
+```
 
-2.  **Backend Setup:**
-    - Navigate to the `backend` directory: `cd backend`
-    - Install Go dependencies: `go mod tidy`
-    - Create a `.env` file and add the following environment variables:
-      ```
-      DATABASE_URL=...
-      SUPABASE_JWT_SECRET=...
-      ```
-    - Run database migrations: `go run cmd/migrate/main.go`
-    - Start the backend server: `go run main.go`
-
-3.  **Frontend Setup:**
-    - Navigate to the `frontend` directory: `cd ../frontend`
-    - Install Node.js dependencies: `npm install`
-    - Create a `.env` file with your Supabase credentials:
-      ```
-      SUPABASE_URL=...
-      SUPABASE_ANON_KEY=...
-      API_BASE_URL=...
-      ```
-    - Build the extension for development: `npm run dev`
-
-4.  **Load the extension in Chrome:**
-    - Open Chrome and navigate to `chrome://extensions`
-    - Enable "Developer mode"
-    - Click "Load unpacked" and select the `dist` directory inside the `frontend` folder.
+Load `frontend/dist` via `chrome://extensions` → Developer mode → Load unpacked.
 
 ## Usage
 
