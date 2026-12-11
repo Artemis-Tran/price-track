@@ -1,0 +1,91 @@
+# Deal finder stack. Locally, `docker compose up --build` also loads
+# compose.override.yaml (publishes the API on 127.0.0.1:8081). On the server,
+# deploys pass explicit -f files so the override is not used.
+name: deals
+
+x-env: &env
+  DATABASE_URL: postgres://deals:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/deals?sslmode=disable
+  TZ: ${TZ:-America/Los_Angeles}
+
+x-hardening: &hardening
+  restart: unless-stopped
+  read_only: true
+  tmpfs: [/tmp]
+  security_opt: [no-new-privileges:true]
+  cap_drop: [ALL]
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "3" }
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: deals
+      POSTGRES_DB: deals
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks: [db]
+    shm_size: 128m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U deals -d deals"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 200
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
+
+  api:
+    <<: *hardening
+    image: ${DEALS_IMAGE:-deals:dev}
+    build: ./backend
+    command: ["serve"]
+    environment:
+      <<: *env
+      SUPABASE_JWT_SECRET: ${SUPABASE_JWT_SECRET:-}
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks: [db, web]
+    healthcheck:
+      test: ["CMD", "/deals", "healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 100
+
+  worker:
+    <<: *hardening
+    image: ${DEALS_IMAGE:-deals:dev}
+    pull_policy: never
+    command: ["worker"]
+    environment:
+      <<: *env
+      WORKER_INTERVAL: ${WORKER_INTERVAL:-24h}
+      SCRAPER_BROWSER: "false"
+    depends_on:
+      # The API applies migrations on start; wait for it.
+      api: { condition: service_healthy }
+    networks: [db, egress]
+    mem_limit: 512m
+    cpus: 1.0
+    pids_limit: 200
+
+networks:
+  # Postgres lives only here: no internet access, nothing published.
+  db:
+    internal: true
+  # API ingress (the reverse proxy attaches here in production).
+  web: {}
+  # Outbound internet for the scraper.
+  egress: {}
+
+volumes:
+  pgdata: {}
