@@ -1,4 +1,5 @@
-package main
+// Package api serves the HTTP API used by the browser extension.
+package api
 
 import (
 	"context"
@@ -12,8 +13,6 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
-	"github.com/joho/godotenv"
-	_ "github.com/lib/pq"
 )
 
 type TrackedItem struct {
@@ -44,7 +43,36 @@ type Notification struct {
 	ReadAt    *string `json:"readAt,omitempty"`
 }
 
-var db *sql.DB
+// Server holds the API's dependencies.
+type Server struct {
+	db *sql.DB
+}
+
+// New returns a Server backed by conn.
+func New(conn *sql.DB) *Server {
+	return &Server{db: conn}
+}
+
+// Handler returns the API routes.
+func (s *Server) Handler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /healthz", s.healthHandler)
+	mux.HandleFunc("/items", Chain(s.itemsHandler, AuthMiddleware, LoggingMiddleware, CORSMiddleware))
+	mux.HandleFunc("/items/{id}", Chain(s.itemHandler, AuthMiddleware, LoggingMiddleware, CORSMiddleware))
+	mux.HandleFunc("/notifications", Chain(s.notificationsHandler, AuthMiddleware, CORSMiddleware))
+	mux.HandleFunc("/notifications/{id}/read", Chain(s.markNotificationReadHandler, AuthMiddleware, LoggingMiddleware, CORSMiddleware))
+	return mux
+}
+
+func (s *Server) healthHandler(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if err := s.db.PingContext(ctx); err != nil {
+		http.Error(w, "database unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	w.Write([]byte("ok"))
+}
 
 type Middleware func(http.HandlerFunc) http.HandlerFunc
 
@@ -135,7 +163,7 @@ func AuthMiddleware(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func itemsHandler(w http.ResponseWriter, r *http.Request) {
+func (s *Server) itemsHandler(w http.ResponseWriter, r *http.Request) {
 	userID, ok := r.Context().Value(userIDKey).(string)
 	if !ok {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
@@ -144,7 +172,7 @@ func itemsHandler(w http.ResponseWriter, r *http.Request) {
 
 	switch r.Method {
 	case "GET":
-		rows, err := db.Query(`
+		rows, err := s.db.Query(`
 			SELECT id, price_text, product_name, image_url, css_selector, xpath, page_url, outer_html_snippet, captured_at, saved_at, last_scrape_status
 			FROM tracked_items 
 			WHERE user_id = $1
@@ -203,7 +231,7 @@ func itemsHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		_, err = db.Exec(`
+		_, err = s.db.Exec(`
 			INSERT INTO tracked_items (id, price_text, product_name, image_url, css_selector, xpath, page_url, outer_html_snippet, captured_at, saved_at, user_id)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		`, item.ID, item.PriceText, item.ProductName, item.ImageURL, item.CSSSelector, item.XPath, item.PageURL, item.OuterHTMLSnippet, capturedAt, savedAt, userID)
@@ -221,7 +249,7 @@ func itemsHandler(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(item)
 
 	case "DELETE":
-		_, err := db.Exec("DELETE FROM tracked_items WHERE user_id = $1", userID)
+		_, err := s.db.Exec("DELETE FROM tracked_items WHERE user_id = $1", userID)
 		if err != nil {
 			slog.Error("Failed to delete all items", "error", err)
 			http.Error(w, "Failed to delete items", http.StatusInternalServerError)
@@ -237,7 +265,7 @@ func itemsHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func itemHandler(w http.ResponseWriter, r *http.Request) {
+func (s *Server) itemHandler(w http.ResponseWriter, r *http.Request) {
 	userID, ok := r.Context().Value(userIDKey).(string)
 	if !ok {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
@@ -247,7 +275,7 @@ func itemHandler(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 
 	if r.Method == "DELETE" {
-		result, err := db.Exec("DELETE FROM tracked_items WHERE id = $1 AND user_id = $2", id, userID)
+		result, err := s.db.Exec("DELETE FROM tracked_items WHERE id = $1 AND user_id = $2", id, userID)
 		if err != nil {
 			slog.Error("Failed to delete item", "id", id, "error", err)
 			http.Error(w, "Failed to delete item", http.StatusInternalServerError)
@@ -268,7 +296,7 @@ func itemHandler(w http.ResponseWriter, r *http.Request) {
 	http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 }
 
-func notificationsHandler(w http.ResponseWriter, r *http.Request) {
+func (s *Server) notificationsHandler(w http.ResponseWriter, r *http.Request) {
 	userID, ok := r.Context().Value(userIDKey).(string)
 	if !ok {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
@@ -280,7 +308,7 @@ func notificationsHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	rows, err := db.Query(`
+	rows, err := s.db.Query(`
 		SELECT id, user_id, title, message, type, product_id, old_price, new_price, is_read, created_at, read_at
 		FROM notifications
 		WHERE user_id = $1 AND is_read = false
@@ -332,7 +360,7 @@ func notificationsHandler(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(notifications)
 }
 
-func markNotificationReadHandler(w http.ResponseWriter, r *http.Request) {
+func (s *Server) markNotificationReadHandler(w http.ResponseWriter, r *http.Request) {
 	userID, ok := r.Context().Value(userIDKey).(string)
 	if !ok {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
@@ -346,7 +374,7 @@ func markNotificationReadHandler(w http.ResponseWriter, r *http.Request) {
 
 	id := r.PathValue("id")
 
-	result, err := db.Exec(`
+	result, err := s.db.Exec(`
 		UPDATE notifications 
 		SET read_at = NOW(), is_read = true 
 		WHERE id = $1 AND user_id = $2 AND is_read = false
@@ -364,50 +392,4 @@ func markNotificationReadHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusNoContent)
-}
-
-func main() {
-	logger := slog.New(slog.NewTextHandler(os.Stdout, nil))
-	slog.SetDefault(logger)
-
-	// Load .env file
-	if err := godotenv.Load(); err != nil {
-		slog.Warn("No .env file found, relying on system environment variables")
-	}
-
-	connStr := os.Getenv("DATABASE_URL")
-	if connStr == "" {
-		slog.Error("DATABASE_URL environment variable is not set")
-		os.Exit(1)
-	}
-
-	var err error
-	db, err = sql.Open("postgres", connStr)
-	if err != nil {
-		slog.Error("Failed to open database connection", "error", err)
-		os.Exit(1)
-	}
-
-	if err := db.Ping(); err != nil {
-		slog.Error("Failed to ping database", "error", err)
-		os.Exit(1)
-	}
-	slog.Info("Connected to database")
-
-	// Scheduler is now run as a separate job (cmd/scraper)
-	// sch := scheduler.New(db)
-	// go sch.Start()
-
-	// Update chain to include AuthMiddleware
-	http.HandleFunc("/items", Chain(itemsHandler, AuthMiddleware, LoggingMiddleware, CORSMiddleware))
-	http.HandleFunc("/items/{id}", Chain(itemHandler, AuthMiddleware, LoggingMiddleware, CORSMiddleware))
-	http.HandleFunc("/notifications", Chain(notificationsHandler, AuthMiddleware, CORSMiddleware))
-	http.HandleFunc("/notifications/{id}/read", Chain(markNotificationReadHandler, AuthMiddleware, LoggingMiddleware, CORSMiddleware))
-
-	port := ":8081"
-	slog.Info("Server starting", "port", port)
-	if err := http.ListenAndServe(port, nil); err != nil {
-		slog.Error("Server failed", "error", err)
-		os.Exit(1)
-	}
 }

@@ -3,6 +3,7 @@ package scheduler
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 )
 
@@ -45,14 +46,15 @@ func TestScrapePrice_HTTP_XPath(t *testing.T) {
 }
 
 // Integration tests for live sites (skip in CI)
-// To run: go test -v -run TestScrapePrice_Live ./internal/scheduler/...
+// To run: LIVE_TESTS=1 go test -v -run TestScrapePrice_Live ./internal/scheduler/...
 
 func TestScrapePrice_Live_Amazon(t *testing.T) {
-	if testing.Short() {
-		t.Skip("Skipping live test in short mode")
+	if os.Getenv("LIVE_TESTS") == "" {
+		t.Skip("set LIVE_TESTS=1 to scrape live sites")
 	}
 
 	scraper := NewScraper()
+	scraper.Browser = true
 	defer scraper.Stop()
 
 	if err := scraper.Start(); err != nil {
@@ -73,11 +75,12 @@ func TestScrapePrice_Live_Amazon(t *testing.T) {
 }
 
 func TestScrapePrice_Live_Uniqlo(t *testing.T) {
-	if testing.Short() {
-		t.Skip("Skipping live test in short mode")
+	if os.Getenv("LIVE_TESTS") == "" {
+		t.Skip("set LIVE_TESTS=1 to scrape live sites")
 	}
 
 	scraper := NewScraper()
+	scraper.Browser = true
 	defer scraper.Stop()
 
 	if err := scraper.Start(); err != nil {

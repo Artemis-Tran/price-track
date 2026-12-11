@@ -15,21 +15,28 @@ type Scheduler struct {
 	scraper *Scraper
 }
 
-func New(db *sql.DB) *Scheduler {
+// maxConcurrentScrapes bounds how many pages are fetched at once.
+const maxConcurrentScrapes = 4
+
+// New returns a Scheduler. browser enables the headless-browser fallback.
+func New(db *sql.DB, browser bool) *Scheduler {
+	scraper := NewScraper()
+	scraper.Browser = browser
 	return &Scheduler{
 		db:      db,
-		scraper: NewScraper(),
+		scraper: scraper,
 	}
 }
 
 // CheckAllPrices runs a single pass of price checks for all tracked items.
 // It blocks until all items have been processed or the context is cancelled.
 func (s *Scheduler) CheckAllPrices(ctx context.Context) {
-	// Start Playwright if needed
-	if err := s.scraper.Start(); err != nil {
-		slog.Warn("Failed to start Playwright scraper, will use HTTP only", "error", err)
+	if s.scraper.Browser {
+		if err := s.scraper.Start(); err != nil {
+			slog.Warn("Failed to start Playwright scraper, will use HTTP only", "error", err)
+		}
+		defer s.scraper.Stop()
 	}
-	defer s.scraper.Stop()
 
 	slog.Info("Starting price check for all tracked items...")
 
@@ -44,6 +51,7 @@ func (s *Scheduler) CheckAllPrices(ctx context.Context) {
 	defer rows.Close()
 
 	var wg sync.WaitGroup
+	sem := make(chan struct{}, maxConcurrentScrapes)
 
 	for rows.Next() {
 		var id, userID, priceText, productName, pageURL, cssSelector, xpath string
@@ -53,8 +61,10 @@ func (s *Scheduler) CheckAllPrices(ctx context.Context) {
 		}
 
 		wg.Add(1)
+		sem <- struct{}{}
 		go func(id, userID, priceText, productName, pageURL, cssSelector, xpath string) {
 			defer wg.Done()
+			defer func() { <-sem }()
 			s.processItem(ctx, id, userID, priceText, productName, pageURL, cssSelector, xpath)
 		}(id, userID, priceText, productName, pageURL, cssSelector, xpath)
 	}
